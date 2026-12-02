@@ -1,1 +1,0 @@
-"""BraveBank FastAPI application package."""

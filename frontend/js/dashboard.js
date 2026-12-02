@@ -1,15 +1,20 @@
-/** Main BraveBank Dashboard and Account Details screens matching the official visual mockup. */
+/** Main BraveBank Dashboard and Account Details screens with instant cached rendering and silent revalidation. */
 
 import { apiRequest } from "./api.js";
 import { isSoundMuted, toggleSoundMuted } from "./effects.js";
 import { icon } from "./icons.js";
 import { brandStarSvg } from "./logo.js";
-import { appState, escapeHtml, formatNGN } from "./state.js";
+import {
+  appState,
+  escapeHtml,
+  formatNGN,
+  getCachedEntry,
+  setCachedEntry,
+} from "./state.js";
 import { renderTransactionCards, wireTransactionClicks } from "./transfers.js";
 import { showToast } from "./ui.js";
 
-export async function renderDashboard(root, navigate, refreshChrome) {
-  const dash = await apiRequest("/api/accounts/dashboard");
+function drawDashboardDom(root, dash, navigate, refreshChrome) {
   appState.dashboard = dash;
   refreshChrome(dash.unread_notifications);
 
@@ -21,7 +26,7 @@ export async function renderDashboard(root, navigate, refreshChrome) {
   );
 
   root.innerHTML = `
-    <!-- Greeting Header matching Mockup Right Screen -->
+    <!-- Greeting Header -->
     <header class="dash-greeting-bar">
       <div>
         <h2 class="dash-hello">Hello, ${escapeHtml(firstName)}!</h2>
@@ -41,7 +46,7 @@ export async function renderDashboard(root, navigate, refreshChrome) {
       </div>
     </header>
 
-    <!-- Royal Blue Account Balance Card -->
+    <!-- Royal Blue-Purple Account Balance Card -->
     <section class="balance-hero-card">
       <div class="balance-card-watermark" aria-hidden="true">${brandStarSvg("splash", "balance-card-star")}</div>
       <div class="balance-card-top">
@@ -161,10 +166,10 @@ export async function renderDashboard(root, navigate, refreshChrome) {
             <h3>Savings Vault</h3>
             <span class="status-tag active">${escapeHtml(dash.savings_summary.annual_interest_rate)}% p.a.</span>
           </div>
-          <div style="font-size:1.65rem; font-weight:800; color:var(--navy); margin:6px 0;">
+          <div id="dash-savings-balance-text" style="font-size:1.65rem; font-weight:800; color:var(--navy); margin:6px 0;">
             ${appState.hideBalance ? "&#8358; ••••••" : formatNGN(dash.savings_summary.balance)}
           </div>
-          <p class="muted-copy">${dash.savings_summary.goals_count} active savings goal(s) in PostgreSQL.</p>
+          <p class="muted-copy">${dash.savings_summary.goals_count} active savings goal(s).</p>
         </div>
         <div class="grid-2 compact-grid">
           <button id="dash-savings-btn" type="button" class="btn btn-primary btn-pill">Open Savings</button>
@@ -189,9 +194,25 @@ export async function renderDashboard(root, navigate, refreshChrome) {
   document.getElementById("dash-notif-btn").addEventListener("click", () => navigate("notifications"));
   document.getElementById("dash-profile-btn").addEventListener("click", () => navigate("profile"));
 
-  document.getElementById("toggle-balance-btn").addEventListener("click", async () => {
+  document.getElementById("toggle-balance-btn").addEventListener("click", () => {
     appState.hideBalance = !appState.hideBalance;
-    await renderDashboard(root, navigate, refreshChrome);
+    const balEl = document.getElementById("dash-balance-text");
+    const savEl = document.getElementById("dash-savings-balance-text");
+    const eyeBtn = document.getElementById("toggle-balance-btn");
+    if (balEl) {
+      balEl.innerHTML = appState.hideBalance
+        ? "&#8358; ••••••••"
+        : formatNGN(dash.account.available_balance);
+    }
+    if (savEl) {
+      savEl.innerHTML = appState.hideBalance
+        ? "&#8358; ••••••"
+        : formatNGN(dash.savings_summary.balance);
+    }
+    if (eyeBtn) {
+      eyeBtn.innerHTML = appState.hideBalance ? icon("eyeOff", 16) : icon("eye", 16);
+      eyeBtn.setAttribute("aria-label", appState.hideBalance ? "Show balance" : "Hide balance");
+    }
   });
 
   document.getElementById("copy-acct-btn").addEventListener("click", async () => {
@@ -217,8 +238,32 @@ export async function renderDashboard(root, navigate, refreshChrome) {
   document.getElementById("dash-acct-btn").addEventListener("click", () => navigate("account-details"));
 }
 
-export async function renderAccountDetails(root, navigate) {
-  const acct = await apiRequest("/api/accounts/me");
+export async function renderDashboard(root, navigate, refreshChrome, ctx = {}) {
+  const cached = getCachedEntry("dashboard", 25000);
+  if (cached && !ctx.forceRefresh) {
+    drawDashboardDom(root, cached.data, navigate, refreshChrome);
+    if (!cached.isFresh) {
+      apiRequest("/api/accounts/dashboard", { signal: ctx.signal })
+        .then((fresh) => {
+          setCachedEntry("dashboard", fresh);
+          if (fresh.account) setCachedEntry("account", fresh.account);
+          if (ctx.isActive && ctx.isActive() && JSON.stringify(fresh) !== JSON.stringify(cached.data)) {
+            drawDashboardDom(root, fresh, navigate, refreshChrome);
+          }
+        })
+        .catch(() => {});
+    }
+    return;
+  }
+
+  const dash = await apiRequest("/api/accounts/dashboard", { signal: ctx.signal });
+  if (ctx.isActive && !ctx.isActive()) return;
+  setCachedEntry("dashboard", dash);
+  if (dash.account) setCachedEntry("account", dash.account);
+  drawDashboardDom(root, dash, navigate, refreshChrome);
+}
+
+function drawAccountDetailsDom(root, acct, navigate, ctx) {
   const me = appState.user;
   const verifCount = (me.email_verified ? 1 : 0) + (me.phone_verified ? 1 : 0);
 
@@ -255,7 +300,10 @@ export async function renderAccountDetails(root, navigate) {
     </section>
   `;
 
-  document.getElementById("acct-back-btn").addEventListener("click", () => navigate("dashboard"));
+  document.getElementById("acct-back-btn").addEventListener("click", () => {
+    if (ctx.goBack) ctx.goBack("dashboard");
+    else navigate("dashboard");
+  });
   document.getElementById("acct-copy-btn").addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(acct.account_number);
@@ -265,4 +313,27 @@ export async function renderAccountDetails(root, navigate) {
     }
   });
   document.getElementById("acct-stmt-btn").addEventListener("click", () => navigate("history"));
+}
+
+export async function renderAccountDetails(root, navigate, ctx = {}) {
+  const cached = getCachedEntry("account", 25000);
+  if (cached && !ctx.forceRefresh) {
+    drawAccountDetailsDom(root, cached.data, navigate, ctx);
+    if (!cached.isFresh) {
+      apiRequest("/api/accounts/me", { signal: ctx.signal })
+        .then((fresh) => {
+          setCachedEntry("account", fresh);
+          if (ctx.isActive && ctx.isActive() && JSON.stringify(fresh) !== JSON.stringify(cached.data)) {
+            drawAccountDetailsDom(root, fresh, navigate, ctx);
+          }
+        })
+        .catch(() => {});
+    }
+    return;
+  }
+
+  const acct = await apiRequest("/api/accounts/me", { signal: ctx.signal });
+  if (ctx.isActive && !ctx.isActive()) return;
+  setCachedEntry("account", acct);
+  drawAccountDetailsDom(root, acct, navigate, ctx);
 }

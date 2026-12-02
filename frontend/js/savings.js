@@ -2,7 +2,13 @@
 
 import { apiRequest } from "./api.js";
 import { icon } from "./icons.js";
-import { escapeHtml, formatNGN } from "./state.js";
+import {
+  escapeHtml,
+  formatNGN,
+  getCachedEntry,
+  invalidateFinancialCaches,
+  setCachedEntry,
+} from "./state.js";
 import {
   openReceiptModal,
   openTransactionFailureModal,
@@ -10,8 +16,7 @@ import {
   withButtonLoading,
 } from "./ui.js";
 
-export async function renderSavings(root, navigate) {
-  const data = await apiRequest("/api/savings");
+function drawSavingsDom(root, navigate, data, ctx) {
   const acct = data.savings_account;
 
   root.innerHTML = `
@@ -104,14 +109,18 @@ export async function renderSavings(root, navigate) {
     </section>
   `;
 
-  document.getElementById("sav-back-btn").addEventListener("click", () => navigate("dashboard"));
+  document.getElementById("sav-back-btn").addEventListener("click", () => {
+    if (ctx.goBack) ctx.goBack("dashboard");
+    else navigate("dashboard");
+  });
 
   document.getElementById("sim-interest-btn").addEventListener("click", async (e) => {
     await withButtonLoading(e.currentTarget, "Calculating...", async () => {
       try {
         const res = await apiRequest("/api/savings/simulate-interest", { method: "POST" });
+        invalidateFinancialCaches();
         showToast(`Simulated interest ${formatNGN(res.interest_credited)} credited.`, "success");
-        await renderSavings(root, navigate);
+        await renderSavings(root, navigate, { ...ctx, forceRefresh: true });
       } catch (err) {
         showToast(err.message, "error");
       }
@@ -129,8 +138,9 @@ export async function renderSavings(root, navigate) {
           target_date: document.getElementById("goal-date").value || null,
         }),
       });
+      invalidateFinancialCaches();
       showToast("Savings goal created.", "success");
-      await renderSavings(root, navigate);
+      await renderSavings(root, navigate, { ...ctx, forceRefresh: true });
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -144,22 +154,24 @@ export async function renderSavings(root, navigate) {
       return;
     }
     const btn = e.target.querySelector("button[type='submit']");
+    const contribAmt = document.getElementById("contrib-amount").value;
     await withButtonLoading(btn, "Contributing...", async () => {
       try {
         const res = await apiRequest("/api/savings/contribute", {
           method: "POST",
           body: JSON.stringify({
             goal_id: document.getElementById("contrib-goal-id").value,
-            amount: document.getElementById("contrib-amount").value,
+            amount: contribAmt,
             pin,
           }),
         });
+        invalidateFinancialCaches();
         openReceiptModal({
           reference: res.transaction_reference,
           status: "completed",
           category: "savings_contribution",
           direction: "debit",
-          amount: document.getElementById("contrib-amount").value,
+          amount: contribAmt,
           fee: "0.00",
           counterparty_name: "BraveBank Savings Vault",
           counterparty_account: acct.account_number,
@@ -167,10 +179,33 @@ export async function renderSavings(root, navigate) {
           narration: "Savings contribution",
           created_at: new Date().toISOString(),
         });
-        await renderSavings(root, navigate);
+        await renderSavings(root, navigate, { ...ctx, forceRefresh: true });
       } catch (err) {
         openTransactionFailureModal("Contribution Failed", err.message);
       }
     });
   });
+}
+
+export async function renderSavings(root, navigate, ctx = {}) {
+  const cached = getCachedEntry("savings", 20000);
+  if (cached && !ctx.forceRefresh) {
+    drawSavingsDom(root, navigate, cached.data, ctx);
+    if (!cached.isFresh) {
+      apiRequest("/api/savings", { signal: ctx.signal })
+        .then((fresh) => {
+          setCachedEntry("savings", fresh);
+          if (ctx.isActive && ctx.isActive() && JSON.stringify(fresh) !== JSON.stringify(cached.data)) {
+            drawSavingsDom(root, navigate, fresh, ctx);
+          }
+        })
+        .catch(() => {});
+    }
+    return;
+  }
+
+  const data = await apiRequest("/api/savings", { signal: ctx.signal });
+  if (ctx.isActive && !ctx.isActive()) return;
+  setCachedEntry("savings", data);
+  drawSavingsDom(root, navigate, data, ctx);
 }

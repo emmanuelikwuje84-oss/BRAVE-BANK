@@ -1,10 +1,11 @@
-/** Transaction History screen with inflow/outflow filter, search, and detail receipts. */
+/** Transaction History screen with cached initial load, inflow/outflow filter, search, and detail receipts. */
 
 import { apiRequest } from "./api.js";
 import { icon } from "./icons.js";
+import { getCachedEntry, setCachedEntry } from "./state.js";
 import { renderTransactionCards, wireTransactionClicks } from "./transfers.js";
 
-export async function renderHistory(root, navigate) {
+export async function renderHistory(root, navigate, ctx = {}) {
   let direction = "";
 
   root.innerHTML = `
@@ -38,7 +39,14 @@ export async function renderHistory(root, navigate) {
     </section>
   `;
 
-  async function loadRows() {
+  function paintRows(items) {
+    const wrap = document.getElementById("history-list-wrap");
+    if (!wrap) return;
+    wrap.innerHTML = renderTransactionCards(items);
+    wireTransactionClicks(wrap);
+  }
+
+  async function loadRows(allowCache = false) {
     const params = new URLSearchParams();
     const search = document.getElementById("tx-search").value.trim();
     const category = document.getElementById("tx-category").value;
@@ -46,26 +54,52 @@ export async function renderHistory(root, navigate) {
     if (category) params.set("category", category);
     if (direction) params.set("direction", direction);
 
-    const data = await apiRequest(`/api/transactions?${params.toString()}`);
-    const wrap = document.getElementById("history-list-wrap");
-    wrap.innerHTML = renderTransactionCards(data.items);
-    wireTransactionClicks(wrap);
+    const isDefaultQuery = !search && !category && !direction;
+    if (allowCache && isDefaultQuery && !ctx.forceRefresh) {
+      const cached = getCachedEntry("transactions", 20000);
+      if (cached) {
+        paintRows(cached.data.items || []);
+        if (!cached.isFresh) {
+          apiRequest(`/api/transactions?${params.toString()}`, { signal: ctx.signal })
+            .then((fresh) => {
+              setCachedEntry("transactions", fresh);
+              if (ctx.isActive && ctx.isActive()) {
+                paintRows(fresh.items || []);
+              }
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+    }
+
+    const data = await apiRequest(`/api/transactions?${params.toString()}`, {
+      signal: ctx.signal,
+    });
+    if (ctx.isActive && !ctx.isActive()) return;
+    if (isDefaultQuery) {
+      setCachedEntry("transactions", data);
+    }
+    paintRows(data.items || []);
   }
 
-  document.getElementById("hist-back-btn").addEventListener("click", () => navigate("dashboard"));
+  document.getElementById("hist-back-btn").addEventListener("click", () => {
+    if (ctx.goBack) ctx.goBack("dashboard");
+    else navigate("dashboard");
+  });
 
   root.querySelectorAll("[data-hdir]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       direction = btn.dataset.hdir;
       root.querySelectorAll("[data-hdir]").forEach((b) => b.classList.toggle("active", b === btn));
-      await loadRows();
+      await loadRows(false);
     });
   });
 
   document.getElementById("tx-filter-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    await loadRows();
+    await loadRows(false);
   });
 
-  await loadRows();
+  await loadRows(true);
 }

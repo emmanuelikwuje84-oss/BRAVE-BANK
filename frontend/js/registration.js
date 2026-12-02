@@ -6,6 +6,7 @@ import {
   escapeHtml,
   isValidNigerianPhoneClient,
   maskEmailClient,
+  rememberAccount,
   validatePasswordClient,
 } from "./state.js";
 import { openTermsModal, showToast, withButtonLoading } from "./ui.js";
@@ -208,7 +209,7 @@ export function initRegistrationFlow({ showAuthScreen, enterAuthenticatedShell }
   }
 
   // Navigation buttons inside registration steps
-  document.getElementById("reg-back-btn").addEventListener("click", () => showAuthScreen("welcome"));
+  document.getElementById("reg-back-btn").addEventListener("click", () => showAuthScreen("login"));
   document.getElementById("reg-have-account-btn").addEventListener("click", () => showAuthScreen("login"));
   document.getElementById("open-terms-btn").addEventListener("click", openTermsModal);
 
@@ -431,6 +432,7 @@ export function initRegistrationFlow({ showAuthScreen, enterAuthenticatedShell }
           appState.csrfToken = data.csrf_token || null;
           appState.user = data.user;
           appState.pendingRegistration = { step: "success", user: data.user };
+          rememberAccount(data.user);
           showToast("BraveBank account created successfully!", "success");
           enterSuccessStep(data.user);
         } catch (err) {

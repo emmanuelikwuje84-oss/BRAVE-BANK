@@ -11,6 +11,8 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 function isRefreshExcludedPath(path) {
   return (
     path.startsWith("/api/auth/login") ||
+    path.startsWith("/api/auth/logout") ||
+    path.startsWith("/api/auth/verify-password") ||
     path.startsWith("/api/auth/refresh") ||
     path.startsWith("/api/auth/register") ||
     path.startsWith("/api/auth/otp") ||
@@ -170,15 +172,30 @@ async function parseResponsePayload(response) {
 const DEFAULT_REQUEST_TIMEOUT_MS = 45000;
 
 async function fetchWithTimeout(url, options, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
-  if (typeof AbortController === "undefined" || options.signal) {
+  if (typeof AbortController === "undefined") {
     return fetch(url, options);
   }
+  const externalSignal = options.signal;
+  if (externalSignal && externalSignal.aborted) {
+    const abortErr = new Error("Request cancelled");
+    abortErr.name = "AbortError";
+    abortErr.isAborted = true;
+    throw abortErr;
+  }
+
   const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, { ...options, signal: controller.signal });
   } finally {
     clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
   }
 }
 
@@ -197,6 +214,13 @@ export async function apiRequest(
   } = options;
   const method = (fetchOptions.method || "GET").toUpperCase();
   const url = buildApiUrl(path);
+
+  if (fetchOptions.signal && fetchOptions.signal.aborted) {
+    const abortErr = new Error("Request cancelled");
+    abortErr.name = "AbortError";
+    abortErr.isAborted = true;
+    throw abortErr;
+  }
 
   // Detect expired in-memory Bearer token proactively before sending authenticated requests
   if (appState.accessToken && !isTokenUsable(appState.accessToken)) {
@@ -254,14 +278,23 @@ export async function apiRequest(
       timeoutMs
     );
   } catch (networkErr) {
+    if (
+      (fetchOptions.signal && fetchOptions.signal.aborted) ||
+      (networkErr && networkErr.isAborted)
+    ) {
+      const abortErr = new Error("Request cancelled");
+      abortErr.name = "AbortError";
+      abortErr.isAborted = true;
+      throw abortErr;
+    }
     if (retryOnNetwork && SAFE_METHODS.has(method)) {
-      await new Promise((resolve) => setTimeout(resolve, 1200));
+      await new Promise((resolve) => setTimeout(resolve, 900));
       return apiRequest(path, options, retryOn401, false, retryOnCsrf);
     }
     const isTimeout = networkErr && networkErr.name === "AbortError";
     const err = new Error(
       isTimeout
-        ? "BraveBank server took too long to respond. If the server was waking up, please try again."
+        ? "BraveBank server took too long to respond. Please try again."
         : "Unable to reach BraveBank server. Check your internet connection or cross-origin settings."
     );
     err.status = 0;

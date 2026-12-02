@@ -1,13 +1,22 @@
-/** Customer Profile, Security & PIN Settings, Active Sessions, and 24/7 Support screens. */
+/** Customer Profile, Account Access Controls, Security & PIN Settings, Active Sessions, and 24/7 Support screens. */
 
 import { apiRequest } from "./api.js";
 import { isSoundMuted, toggleSoundMuted } from "./effects.js";
 import { icon } from "./icons.js";
-import { appState, escapeHtml, formatDateTime } from "./state.js";
+import {
+  appState,
+  escapeHtml,
+  formatDateTime,
+  getAccessPreference,
+  getCachedEntry,
+  invalidateCache,
+  rememberAccount,
+  setAccessPreference,
+  setCachedEntry,
+} from "./state.js";
 import { showToast, withButtonLoading } from "./ui.js";
 
-export async function renderProfile(root, navigate, refreshUser, onLogout) {
-  const me = await apiRequest("/api/auth/me");
+function drawProfileDom(root, navigate, refreshUser, onLogout, me, ctx) {
   appState.user = me;
   refreshUser();
 
@@ -55,7 +64,18 @@ export async function renderProfile(root, navigate, refreshUser, onLogout) {
 
         <div class="grid-2 compact-grid">
           <button id="prof-acct-btn" type="button" class="btn btn-outline-blue btn-pill">Account Details</button>
-          <button id="prof-sec-btn" type="button" class="btn btn-primary btn-pill">Security &amp; PIN</button>
+          <button id="prof-sec-btn" type="button" class="btn btn-primary btn-pill">Security &amp; Access</button>
+        </div>
+
+        <div class="grid-2 compact-grid">
+          <button id="prof-lock-btn" type="button" class="btn btn-outline-blue btn-pill">
+            ${icon("lock", 16)}
+            <span>Lock App</span>
+          </button>
+          <button id="prof-switch-btn" type="button" class="btn btn-outline-blue btn-pill">
+            ${icon("userPlus", 16)}
+            <span>Switch Account</span>
+          </button>
         </div>
 
         <button id="prof-support-btn" type="button" class="option-row">
@@ -65,7 +85,7 @@ export async function renderProfile(root, navigate, refreshUser, onLogout) {
 
         <button id="prof-logout-btn" type="button" class="btn btn-danger btn-pill btn-full">
           ${icon("logOut", 17)}
-          <span>Logout</span>
+          <span>Sign Out Completely</span>
         </button>
       </section>
 
@@ -94,10 +114,15 @@ export async function renderProfile(root, navigate, refreshUser, onLogout) {
     </div>
   `;
 
-  document.getElementById("prof-back-btn").addEventListener("click", () => navigate("dashboard"));
+  document.getElementById("prof-back-btn").addEventListener("click", () => {
+    if (ctx.goBack) ctx.goBack("dashboard");
+    else navigate("dashboard");
+  });
   document.getElementById("prof-acct-btn").addEventListener("click", () => navigate("account-details"));
   document.getElementById("prof-sec-btn").addEventListener("click", () => navigate("settings"));
   document.getElementById("prof-support-btn").addEventListener("click", () => navigate("support"));
+  document.getElementById("prof-lock-btn").addEventListener("click", () => ctx.onLockApp?.());
+  document.getElementById("prof-switch-btn").addEventListener("click", () => ctx.onSwitchAccount?.());
   document.getElementById("prof-logout-btn").addEventListener("click", onLogout);
 
   document.getElementById("link-email-form").addEventListener("submit", async (e) => {
@@ -110,6 +135,7 @@ export async function renderProfile(root, navigate, refreshUser, onLogout) {
           method: "POST",
           body: JSON.stringify({ email: emailInput }),
         });
+        invalidateCache("profileMe");
         showToast(res.message, "success");
         document.getElementById("verify-email-form").classList.remove("hidden");
       } catch (err) {
@@ -128,8 +154,9 @@ export async function renderProfile(root, navigate, refreshUser, onLogout) {
           method: "POST",
           body: JSON.stringify({ otp_code: code }),
         });
+        invalidateCache("profileMe");
         showToast("Email verified!", "success");
-        await renderProfile(root, navigate, refreshUser, onLogout);
+        await renderProfile(root, navigate, refreshUser, onLogout, { ...ctx, forceRefresh: true });
       } catch (err) {
         showToast(err.message, "error");
       }
@@ -137,13 +164,42 @@ export async function renderProfile(root, navigate, refreshUser, onLogout) {
   });
 }
 
-export async function renderSettings(root, navigate, refreshUser) {
-  const [me, sessions] = await Promise.all([
-    apiRequest("/api/auth/me"),
-    apiRequest("/api/auth/sessions"),
-  ]);
+export async function renderProfile(root, navigate, refreshUser, onLogout, ctx = {}) {
+  const cachedMe = getCachedEntry("profileMe", 30000);
+  if (appState.user && !ctx.forceRefresh) {
+    drawProfileDom(root, navigate, refreshUser, onLogout, appState.user, ctx);
+    if (!cachedMe || !cachedMe.isFresh) {
+      apiRequest("/api/auth/me", { signal: ctx.signal })
+        .then((fresh) => {
+          setCachedEntry("profileMe", fresh);
+          rememberAccount(fresh);
+          if (ctx.isActive && ctx.isActive() && JSON.stringify(fresh) !== JSON.stringify(appState.user)) {
+            drawProfileDom(root, navigate, refreshUser, onLogout, fresh, ctx);
+          } else {
+            appState.user = fresh;
+            refreshUser();
+          }
+        })
+        .catch(() => {});
+    }
+    return;
+  }
+
+  const me = await apiRequest("/api/auth/me", { signal: ctx.signal });
+  if (ctx.isActive && !ctx.isActive()) return;
+  setCachedEntry("profileMe", me);
+  rememberAccount(me);
+  drawProfileDom(root, navigate, refreshUser, onLogout, me, ctx);
+}
+
+function drawSettingsDom(root, navigate, refreshUser, me, sessions, ctx) {
   appState.user = me;
   refreshUser();
+  const isKeepActive =
+    typeof me.keep_signed_in === "boolean"
+      ? me.keep_signed_in
+      : getAccessPreference() === "keep_signed_in";
+  const currentPref = isKeepActive ? "keep_signed_in" : "require_password";
 
   root.innerHTML = `
     <div class="grid-2">
@@ -235,6 +291,57 @@ export async function renderSettings(root, navigate, refreshUser) {
       </section>
     </div>
 
+    <section class="card form-stack">
+      <div class="section-header" style="margin-bottom:0;">
+        <div>
+          <h3 style="margin:0;">Account Access &amp; Session Controls</h3>
+          <p class="muted-copy" style="font-size:0.82rem; margin-top:4px;">
+            Activate Keep me signed in for this trusted device, or require your password whenever you reopen or sign out.
+          </p>
+        </div>
+        <span id="settings-keep-status-badge" class="status-tag ${currentPref === "keep_signed_in" ? "active" : ""}">
+          ${currentPref === "keep_signed_in" ? "Keep Signed In: On" : "Require Password"}
+        </span>
+      </div>
+
+      <div class="access-pref-options" role="radiogroup" aria-label="Account access preference">
+        <label class="access-pref-option">
+          <input id="settings-pref-keep" type="radio" name="settings-access-pref" value="keep_signed_in" ${currentPref === "keep_signed_in" ? "checked" : ""} />
+          <span class="access-pref-card">
+            <strong>Keep me signed in</strong>
+            <small>Activated on this device &bull; Restore session securely without re-entering password.</small>
+          </span>
+        </label>
+        <label class="access-pref-option">
+          <input id="settings-pref-pw" type="radio" name="settings-access-pref" value="require_password" ${currentPref === "require_password" ? "checked" : ""} />
+          <span class="access-pref-card">
+            <strong>Require password</strong>
+            <small>End session when browser closes or after signing out; always require password.</small>
+          </span>
+        </label>
+      </div>
+
+      <div class="summary-blue-card" style="padding:12px 14px; font-size:0.8rem;">
+        <div><strong>Lock App</strong> keeps your current session protected behind a password lock overlay so you can step away safely.</div>
+        <div style="margin-top:4px;"><strong>Sign Out Completely</strong> revokes your server session immediately and requires your password to return.</div>
+      </div>
+
+      <div class="grid-3">
+        <button id="sec-lock-btn" type="button" class="btn btn-outline-blue btn-pill">
+          ${icon("lock", 16)}
+          <span>Lock App</span>
+        </button>
+        <button id="sec-switch-btn" type="button" class="btn btn-outline-blue btn-pill">
+          ${icon("userPlus", 16)}
+          <span>Switch Account</span>
+        </button>
+        <button id="sec-logout-btn" type="button" class="btn btn-danger btn-pill">
+          ${icon("logOut", 16)}
+          <span>Sign Out Completely</span>
+        </button>
+      </div>
+    </section>
+
     <section class="card">
       <h3>Active Sessions</h3>
       <div class="table-wrap">
@@ -284,7 +391,52 @@ export async function renderSettings(root, navigate, refreshUser) {
     </section>
   `;
 
-  document.getElementById("sec-back-btn").addEventListener("click", () => navigate("profile"));
+  document.getElementById("sec-back-btn").addEventListener("click", () => {
+    if (ctx.goBack) ctx.goBack("profile");
+    else navigate("profile");
+  });
+
+  document.querySelectorAll('input[name="settings-access-pref"]').forEach((radio) => {
+    radio.addEventListener("change", async (ev) => {
+      const wantKeepSignedIn = ev.target.value === "keep_signed_in";
+      try {
+        const res = await apiRequest("/api/auth/session-preference", {
+          method: "POST",
+          body: JSON.stringify({ keep_signed_in: wantKeepSignedIn }),
+        });
+        const actualKeep = Boolean(res.keep_signed_in);
+        if (res.access_token) appState.accessToken = res.access_token;
+        if (res.csrf_token) appState.csrfToken = res.csrf_token;
+        if (appState.user) appState.user.keep_signed_in = actualKeep;
+        setAccessPreference(actualKeep ? "keep_signed_in" : "require_password");
+        invalidateCache("profileMe");
+
+        const badge = document.getElementById("settings-keep-status-badge");
+        if (badge) {
+          badge.textContent = actualKeep ? "Keep Signed In: On" : "Require Password";
+          badge.classList.toggle("active", actualKeep);
+        }
+        showToast(
+          actualKeep
+            ? "Keep me signed in activated for this trusted device."
+            : "Keep me signed in turned off. Password will be required on reopen or sign out.",
+          "success"
+        );
+      } catch (err) {
+        const fallbackPref = getAccessPreference();
+        const prevRadio = document.getElementById(
+          fallbackPref === "keep_signed_in" ? "settings-pref-keep" : "settings-pref-pw"
+        );
+        if (prevRadio) prevRadio.checked = true;
+        showToast(err.message || "Unable to update session preference.", "error");
+      }
+    });
+  });
+
+  document.getElementById("sec-lock-btn").addEventListener("click", () => ctx.onLockApp?.());
+  document.getElementById("sec-switch-btn").addEventListener("click", () => ctx.onSwitchAccount?.());
+  document.getElementById("sec-logout-btn").addEventListener("click", () => ctx.onLogout?.());
+
   const settingsSoundBtn = document.getElementById("settings-sound-toggle-btn");
   if (settingsSoundBtn) {
     settingsSoundBtn.addEventListener("click", () => {
@@ -321,8 +473,9 @@ export async function renderSettings(root, navigate, refreshUser) {
           }),
         });
       }
+      invalidateCache("profileMe", "sessions");
       showToast("4-digit transaction PIN updated.", "success");
-      await renderSettings(root, navigate, refreshUser);
+      await renderSettings(root, navigate, refreshUser, { ...ctx, forceRefresh: true });
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -412,8 +565,9 @@ export async function renderSettings(root, navigate, refreshUser) {
           clearInterval(pinResetCooldownTimer);
           pinResetCooldownTimer = null;
         }
+        invalidateCache("profileMe", "sessions");
         showToast(res.message, "success");
-        await renderSettings(root, navigate, refreshUser);
+        await renderSettings(root, navigate, refreshUser, { ...ctx, forceRefresh: true });
       } catch (err) {
         showToast(err.message, "error");
       }
@@ -441,18 +595,54 @@ export async function renderSettings(root, navigate, refreshUser) {
   root.querySelectorAll("[data-revoke-session]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       await apiRequest(`/api/auth/sessions/${btn.dataset.revokeSession}`, { method: "DELETE" });
+      invalidateCache("sessions");
       showToast("Session revoked.", "success");
-      await renderSettings(root, navigate, refreshUser);
+      await renderSettings(root, navigate, refreshUser, { ...ctx, forceRefresh: true });
     });
   });
 }
 
-export async function renderSupport(root, navigate) {
-  const [faqs, tickets] = await Promise.all([
-    apiRequest("/api/support/faqs"),
-    apiRequest("/api/support/tickets"),
-  ]);
+export async function renderSettings(root, navigate, refreshUser, ctx = {}) {
+  const cachedSessions = getCachedEntry("sessions", 20000);
+  if (appState.user && cachedSessions && !ctx.forceRefresh) {
+    drawSettingsDom(root, navigate, refreshUser, appState.user, cachedSessions.data, ctx);
+    if (!cachedSessions.isFresh) {
+      Promise.all([
+        apiRequest("/api/auth/me", { signal: ctx.signal }),
+        apiRequest("/api/auth/sessions", { signal: ctx.signal }),
+      ])
+        .then(([freshMe, freshSessions]) => {
+          setCachedEntry("profileMe", freshMe);
+          setCachedEntry("sessions", freshSessions);
+          rememberAccount(freshMe);
+          if (
+            ctx.isActive &&
+            ctx.isActive() &&
+            (JSON.stringify(freshMe) !== JSON.stringify(appState.user) ||
+              JSON.stringify(freshSessions) !== JSON.stringify(cachedSessions.data))
+          ) {
+            drawSettingsDom(root, navigate, refreshUser, freshMe, freshSessions, ctx);
+          }
+        })
+        .catch(() => {});
+    }
+    return;
+  }
 
+  const [me, sessions] = await Promise.all([
+    appState.user && !ctx.forceRefresh
+      ? Promise.resolve(appState.user)
+      : apiRequest("/api/auth/me", { signal: ctx.signal }),
+    apiRequest("/api/auth/sessions", { signal: ctx.signal }),
+  ]);
+  if (ctx.isActive && !ctx.isActive()) return;
+  setCachedEntry("profileMe", me);
+  setCachedEntry("sessions", sessions);
+  rememberAccount(me);
+  drawSettingsDom(root, navigate, refreshUser, me, sessions, ctx);
+}
+
+function drawSupportDom(root, navigate, faqs, tickets, ctx) {
   root.innerHTML = `
     <div class="grid-2">
       <section class="card form-stack">
@@ -516,7 +706,10 @@ export async function renderSupport(root, navigate) {
     </section>
   `;
 
-  document.getElementById("sup-back-btn").addEventListener("click", () => navigate("profile"));
+  document.getElementById("sup-back-btn").addEventListener("click", () => {
+    if (ctx.goBack) ctx.goBack("profile");
+    else navigate("profile");
+  });
 
   function drawFaqs(filterText = "") {
     const q = filterText.trim().toLowerCase();
@@ -550,10 +743,44 @@ export async function renderSupport(root, navigate) {
           message: document.getElementById("ticket-msg").value,
         }),
       });
+      invalidateCache("tickets", "notifications");
       showToast("Support ticket created.", "success");
-      await renderSupport(root, navigate);
+      await renderSupport(root, navigate, { ...ctx, forceRefresh: true });
     } catch (err) {
       showToast(err.message, "error");
     }
   });
+}
+
+export async function renderSupport(root, navigate, ctx = {}) {
+  const cachedFaqs = getCachedEntry("faqs", 300000);
+  const cachedTickets = getCachedEntry("tickets", 20000);
+
+  if (cachedFaqs && cachedTickets && !ctx.forceRefresh) {
+    drawSupportDom(root, navigate, cachedFaqs.data, cachedTickets.data, ctx);
+    if (!cachedTickets.isFresh) {
+      apiRequest("/api/support/tickets", { signal: ctx.signal })
+        .then((freshTickets) => {
+          setCachedEntry("tickets", freshTickets);
+          if (
+            ctx.isActive &&
+            ctx.isActive() &&
+            JSON.stringify(freshTickets) !== JSON.stringify(cachedTickets.data)
+          ) {
+            drawSupportDom(root, navigate, cachedFaqs.data, freshTickets, ctx);
+          }
+        })
+        .catch(() => {});
+    }
+    return;
+  }
+
+  const [faqs, tickets] = await Promise.all([
+    cachedFaqs ? Promise.resolve(cachedFaqs.data) : apiRequest("/api/support/faqs", { signal: ctx.signal }),
+    apiRequest("/api/support/tickets", { signal: ctx.signal }),
+  ]);
+  if (ctx.isActive && !ctx.isActive()) return;
+  setCachedEntry("faqs", faqs);
+  setCachedEntry("tickets", tickets);
+  drawSupportDom(root, navigate, faqs, tickets, ctx);
 }

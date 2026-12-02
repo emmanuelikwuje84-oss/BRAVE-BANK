@@ -1,12 +1,17 @@
-/** Notifications Center screen with read state syncing. */
+/** Notifications Center screen with instant cached rendering and read state syncing. */
 
 import { apiRequest } from "./api.js";
 import { icon } from "./icons.js";
-import { escapeHtml, formatDateTime } from "./state.js";
+import {
+  escapeHtml,
+  formatDateTime,
+  getCachedEntry,
+  invalidateCache,
+  setCachedEntry,
+} from "./state.js";
 import { showToast } from "./ui.js";
 
-export async function renderNotifications(root, navigate, refreshChrome) {
-  const items = await apiRequest("/api/notifications");
+function drawNotificationsDom(root, navigate, refreshChrome, items, ctx) {
   const unread = items.filter((n) => !n.is_read).length;
   refreshChrome(unread);
 
@@ -48,17 +53,45 @@ export async function renderNotifications(root, navigate, refreshChrome) {
     </section>
   `;
 
-  document.getElementById("notif-back-btn").addEventListener("click", () => navigate("dashboard"));
+  document.getElementById("notif-back-btn").addEventListener("click", () => {
+    if (ctx.goBack) ctx.goBack("dashboard");
+    else navigate("dashboard");
+  });
   document.getElementById("mark-all-read-btn").addEventListener("click", async () => {
     await apiRequest("/api/notifications/read-all", { method: "POST" });
+    invalidateCache("notifications", "dashboard");
     showToast("All notifications marked as read.", "success");
-    await renderNotifications(root, navigate, refreshChrome);
+    await renderNotifications(root, navigate, refreshChrome, { ...ctx, forceRefresh: true });
   });
 
   root.querySelectorAll("[data-read-notif]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       await apiRequest(`/api/notifications/${btn.dataset.readNotif}/read`, { method: "POST" });
-      await renderNotifications(root, navigate, refreshChrome);
+      invalidateCache("notifications", "dashboard");
+      await renderNotifications(root, navigate, refreshChrome, { ...ctx, forceRefresh: true });
     });
   });
+}
+
+export async function renderNotifications(root, navigate, refreshChrome, ctx = {}) {
+  const cached = getCachedEntry("notifications", 15000);
+  if (cached && !ctx.forceRefresh) {
+    drawNotificationsDom(root, navigate, refreshChrome, cached.data, ctx);
+    if (!cached.isFresh) {
+      apiRequest("/api/notifications", { signal: ctx.signal })
+        .then((fresh) => {
+          setCachedEntry("notifications", fresh);
+          if (ctx.isActive && ctx.isActive() && JSON.stringify(fresh) !== JSON.stringify(cached.data)) {
+            drawNotificationsDom(root, navigate, refreshChrome, fresh, ctx);
+          }
+        })
+        .catch(() => {});
+    }
+    return;
+  }
+
+  const items = await apiRequest("/api/notifications", { signal: ctx.signal });
+  if (ctx.isActive && !ctx.isActive()) return;
+  setCachedEntry("notifications", items);
+  drawNotificationsDom(root, navigate, refreshChrome, items, ctx);
 }

@@ -2,7 +2,15 @@
 
 import { apiRequest } from "./api.js";
 import { icon } from "./icons.js";
-import { escapeHtml, formatNGN, newIdempotencyKey } from "./state.js";
+import {
+  appState,
+  escapeHtml,
+  formatNGN,
+  getCachedEntry,
+  invalidateFinancialCaches,
+  newIdempotencyKey,
+  setCachedEntry,
+} from "./state.js";
 import {
   openReceiptModal,
   openTransactionFailureModal,
@@ -25,12 +33,46 @@ const TV_PACKAGES = [
   { label: "Compact / Max — \u20A615,700", amount: "15700" },
 ];
 
-export async function renderPayments(root, navigate, initialCategory = "airtime") {
-  const [providers, history] = await Promise.all([
-    apiRequest("/api/bills/providers"),
-    apiRequest("/api/bills/history"),
-  ]);
+function renderBillHistoryInner(history) {
+  return `
+    <div class="section-header">
+      <h3>Recent Bill Payments</h3>
+      <span class="status-tag">${history.length}</span>
+    </div>
+    ${
+      history.length
+        ? `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Provider</th>
+              <th>Reference</th>
+              <th>Token</th>
+              <th class="num">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${history
+              .map(
+                (h) => `
+              <tr>
+                <td><strong>${escapeHtml(h.provider)}</strong><br/><small>${escapeHtml(h.category)}</small></td>
+                <td>${escapeHtml(h.customer_reference)}</td>
+                <td><code>${escapeHtml(h.token_or_receipt)}</code></td>
+                <td class="num debit">${formatNGN(h.amount)}</td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>`
+        : `<div class="empty-state">No bill payments recorded yet.</div>`
+    }
+  `;
+}
 
+function drawPaymentsDom(root, navigate, providers, history, initialCategory, ctx) {
   let activeCategory = providers[initialCategory] ? initialCategory : "airtime";
 
   root.innerHTML = `
@@ -86,41 +128,8 @@ export async function renderPayments(root, navigate, initialCategory = "airtime"
         </form>
       </section>
 
-      <section class="card">
-        <div class="section-header">
-          <h3>Recent Bill Payments</h3>
-          <span class="status-tag">${history.length}</span>
-        </div>
-        ${
-          history.length
-            ? `
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Provider</th>
-                  <th>Reference</th>
-                  <th>Token</th>
-                  <th class="num">Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${history
-                  .map(
-                    (h) => `
-                  <tr>
-                    <td><strong>${escapeHtml(h.provider)}</strong><br/><small>${escapeHtml(h.category)}</small></td>
-                    <td>${escapeHtml(h.customer_reference)}</td>
-                    <td><code>${escapeHtml(h.token_or_receipt)}</code></td>
-                    <td class="num debit">${formatNGN(h.amount)}</td>
-                  </tr>`
-                  )
-                  .join("")}
-              </tbody>
-            </table>
-          </div>`
-            : `<div class="empty-state">No bill payments recorded yet.</div>`
-        }
+      <section id="bill-history-card" class="card">
+        ${renderBillHistoryInner(history)}
       </section>
     </div>
   `;
@@ -199,7 +208,10 @@ export async function renderPayments(root, navigate, initialCategory = "airtime"
 
   syncCategoryUI(activeCategory);
 
-  document.getElementById("bill-back-btn").addEventListener("click", () => navigate("dashboard"));
+  document.getElementById("bill-back-btn").addEventListener("click", () => {
+    if (ctx.goBack) ctx.goBack("dashboard");
+    else navigate("dashboard");
+  });
   root.querySelectorAll("[data-bcat]").forEach((btn) => {
     btn.addEventListener("click", () => syncCategoryUI(btn.dataset.bcat));
   });
@@ -230,6 +242,7 @@ export async function renderPayments(root, navigate, initialCategory = "airtime"
             idempotency_key: newIdempotencyKey("bill"),
           }),
         });
+        invalidateFinancialCaches();
         openReceiptModal(
           {
             reference: res.reference,
@@ -247,10 +260,42 @@ export async function renderPayments(root, navigate, initialCategory = "airtime"
           [],
           { token: res.token_or_receipt }
         );
-        await renderPayments(root, navigate, activeCategory);
+        await renderPayments(root, navigate, activeCategory, { ...ctx, forceRefresh: true });
       } catch (err) {
         openTransactionFailureModal("Bill Payment Failed", err.message);
       }
     });
   });
+}
+
+export async function renderPayments(root, navigate, initialCategory = "airtime", ctx = {}) {
+  const cachedHistory = getCachedEntry("billHistory", 20000);
+  const providersCached = appState.billProviders;
+
+  if (providersCached && cachedHistory && !ctx.forceRefresh) {
+    drawPaymentsDom(root, navigate, providersCached, cachedHistory.data, initialCategory, ctx);
+    if (!cachedHistory.isFresh) {
+      apiRequest("/api/bills/history", { signal: ctx.signal })
+        .then((fresh) => {
+          setCachedEntry("billHistory", fresh);
+          if (ctx.isActive && ctx.isActive() && JSON.stringify(fresh) !== JSON.stringify(cachedHistory.data)) {
+            const historyCard = document.getElementById("bill-history-card");
+            if (historyCard) historyCard.innerHTML = renderBillHistoryInner(fresh);
+          }
+        })
+        .catch(() => {});
+    }
+    return;
+  }
+
+  const [providers, history] = await Promise.all([
+    providersCached
+      ? Promise.resolve(providersCached)
+      : apiRequest("/api/bills/providers", { signal: ctx.signal }),
+    apiRequest("/api/bills/history", { signal: ctx.signal }),
+  ]);
+  if (ctx.isActive && !ctx.isActive()) return;
+  appState.billProviders = providers;
+  setCachedEntry("billHistory", history);
+  drawPaymentsDom(root, navigate, providers, history, initialCategory, ctx);
 }

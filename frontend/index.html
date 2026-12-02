@@ -28,32 +28,26 @@
   <body>
     <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-    <!-- SCREEN 1: BRAVEBANK 3-SECOND BRAND SPLASH SCREEN -->
-    <div id="splash-screen" class="splash-screen" role="dialog" aria-label="BraveBank Brand Introduction">
+    <!-- SCREEN 1: UNIFIED BRAVEBANK SPLASH SCREEN (MAX 2 SECONDS) -->
+    <div id="splash-screen" class="splash-screen" role="dialog" aria-label="BraveBank Splash Screen">
       <div data-bb-watermark="splash"></div>
       <div class="splash-horizon-arc" aria-hidden="true"></div>
 
       <div class="splash-center">
-        <div class="splash-logo-stage" data-bb-brand="splash" data-bb-arc="false"></div>
-      </div>
-
-      <div class="splash-bottom">
-        <div class="splash-loader-wrap" aria-live="polite">
-          <span class="splash-spinner" aria-hidden="true"></span>
-          <span class="splash-loading-text">Loading...</span>
+        <div class="splash-glass-card">
+          <div class="splash-glass-glow" aria-hidden="true"></div>
+          <div class="splash-logo-stage" data-bb-brand="splash" data-bb-arc="false"></div>
         </div>
-        <button id="splash-skip-btn" type="button" class="splash-skip-btn">Skip</button>
       </div>
     </div>
 
     <!-- UNAUTHENTICATED PROGRESSIVE MOBILE-FIRST SHELL -->
     <div id="auth-shell" class="auth-shell hidden">
       <div class="auth-phone-frame">
-        <!-- SCREEN 2: WELCOME SCREEN -->
-        <section id="welcome-view" class="auth-screen welcome-screen">
+        <!-- WELCOME SCREEN (kept hidden by default; direct flow lands on Login) -->
+        <section id="welcome-view" class="auth-screen welcome-screen hidden">
           <div data-bb-watermark="light"></div>
 
-          <!-- Top Curved Royal-Blue Arch framing the Swoosh Star + Single BRAVEBANK Wordmark -->
           <div class="welcome-arch-header">
             <div class="welcome-arch-dome">
               <div data-bb-brand="hero" data-bb-arc="true"></div>
@@ -68,75 +62,36 @@
 
             <div class="welcome-actions">
               <button id="welcome-login-btn" type="button" class="btn btn-primary btn-pill btn-full">
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
-                  <polyline points="10 17 15 12 10 7"/>
-                  <line x1="15" y1="12" x2="3" y2="12"/>
-                </svg>
                 <span>Login</span>
               </button>
               <button id="welcome-create-btn" type="button" class="btn btn-outline-blue btn-pill btn-full">
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
-                  <circle cx="8.5" cy="7" r="4"/>
-                  <line x1="20" y1="8" x2="20" y2="14"/>
-                  <line x1="23" y1="11" x2="17" y2="11"/>
-                </svg>
                 <span>Create Account</span>
               </button>
             </div>
           </div>
-
-          <!-- City Skyline Silhouette & Layered Blue Wave matching Welcome Reference -->
-          <div class="welcome-skyline" aria-hidden="true">
-            <svg viewBox="0 0 400 112" preserveAspectRatio="none">
-              <defs>
-                <linearGradient id="skylineBack" x1="200" y1="8" x2="200" y2="96" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#D2E4FF" stop-opacity="0.85"/>
-                  <stop offset="100%" stop-color="#79B4FF" stop-opacity="0.45"/>
-                </linearGradient>
-                <linearGradient id="skylineFill" x1="200" y1="14" x2="200" y2="98" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#87BAFF" stop-opacity="0.82"/>
-                  <stop offset="100%" stop-color="#0066E6" stop-opacity="0.58"/>
-                </linearGradient>
-                <linearGradient id="skylineWave" x1="0" y1="74" x2="400" y2="112" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#003EB3"/>
-                  <stop offset="52%" stop-color="#007BFF"/>
-                  <stop offset="100%" stop-color="#3390FF"/>
-                </linearGradient>
-              </defs>
-              <path
-                d="M0 98V78h18V54h14v24h16V38h16v40h12V46h16v32h18V22h16v56h14V44h18v34h16V18h14v60h18V40h18v38h16V30h16v48h16V52h18v26h18V42h16v36h18V60h18v38H0z"
-                fill="url(#skylineBack)"
-              />
-              <path
-                d="M0 100V74h12V60h16v14h10V46h16v28h10V32h12V24h8v10h8v40h12V50h14v24h10V36h18v38h12V16h16v58h10V46h20v28h10V28h14V14h10v14h10v46h12V48h16v26h10V38h18v36h12V52h16v22h12V40h18v34h12V60h14v40H0z"
-                fill="url(#skylineFill)"
-              />
-              <path d="M0 84 C 110 104, 270 64, 400 84 L 400 112 L 0 112 Z" fill="#3390FF" opacity="0.48"/>
-              <path d="M0 90 C 125 68, 285 104, 400 80 L 400 112 L 0 112 Z" fill="url(#skylineWave)"/>
-            </svg>
-          </div>
         </section>
 
-        <!-- SCREEN 3: LOGIN SCREEN -->
-        <section id="login-view" class="auth-screen hidden">
+        <!-- LOGIN SCREEN -->
+        <section id="login-view" class="auth-screen">
           <div data-bb-watermark="light"></div>
-          <div class="auth-top-nav">
-            <button id="login-back-btn" type="button" class="back-arrow-btn" aria-label="Back to Welcome">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <line x1="19" y1="12" x2="5" y2="12"/>
-                <polyline points="12 19 5 12 12 5"/>
-              </svg>
-            </button>
-          </div>
 
           <div class="auth-brand-center" data-bb-brand="compact" data-bb-tagline="true"></div>
 
           <form id="login-form" class="auth-form-stack progressive-step" novalidate>
             <div class="auth-heading-block center-text">
-              <h2>Login</h2>
-              <p>Welcome back!</p>
+              <h2>Welcome Back</h2>
+              <p>Sign in securely to your BraveBank account</p>
+            </div>
+
+            <div id="login-selected-account-chip" class="selected-account-pill hidden">
+              <div class="selected-account-meta">
+                <span id="selected-acct-initials" class="selected-acct-avatar">BB</span>
+                <div>
+                  <strong id="selected-acct-name">Account</strong>
+                  <small id="selected-acct-sub">Phone / Account</small>
+                </div>
+              </div>
+              <button id="clear-selected-acct-btn" type="button" class="btn-link" style="font-size:0.78rem;">Change</button>
             </div>
 
             <div id="login-form-error" class="form-error-banner hidden" role="alert"></div>
@@ -148,7 +103,7 @@
                     <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/>
                   </svg>
                 </span>
-                <input id="login-phone" type="tel" required autocomplete="tel" placeholder="Phone Number" aria-label="Phone Number" />
+                <input id="login-phone" type="tel" required autocomplete="tel" placeholder="Nigerian Phone Number (e.g. 080...)" aria-label="Phone Number" />
               </div>
               <span id="err-login-phone" class="field-error hidden"></span>
             </div>
@@ -178,10 +133,25 @@
 
             <div class="form-footer-links">
               <button id="open-reset-btn" type="button" class="btn-link underlined-link">Forgot Password?</button>
-              <button id="switch-to-register-btn" type="button" class="btn-link">Create Account</button>
+              <button id="open-switch-account-btn" type="button" class="btn-link switch-acct-trigger">
+                <span>Switch Account</span>
+                <span id="remembered-acct-count" class="acct-count-badge hidden">0</span>
+              </button>
             </div>
 
-            <div class="secure-badge-row" style="margin-top:8px;">
+            <div class="auth-divider"><span>New to BraveBank?</span></div>
+
+            <button id="switch-to-register-btn" type="button" class="btn btn-outline-blue btn-pill btn-full">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                <circle cx="8.5" cy="7" r="4"/>
+                <line x1="20" y1="8" x2="20" y2="14"/>
+                <line x1="23" y1="11" x2="17" y2="11"/>
+              </svg>
+              <span>Create Account</span>
+            </button>
+
+            <div class="secure-badge-row" style="margin-top:4px;">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
                 <path d="m9 12 2 2 4-4"/>
@@ -738,6 +708,38 @@
             <span>Profile</span>
           </button>
         </nav>
+      </div>
+    </div>
+
+    <!-- APP LOCK OVERLAY (SEPARATE FROM FULL LOGOUT) -->
+    <div id="app-lock-overlay" class="app-lock-overlay hidden" role="dialog" aria-modal="true" aria-label="BraveBank Locked">
+      <div class="app-lock-card">
+        <div class="auth-brand-center" data-bb-brand="compact" data-bb-tagline="false"></div>
+        <div class="lock-user-chip">
+          <span id="lock-user-initials" class="selected-acct-avatar">BB</span>
+          <div>
+            <strong id="lock-user-name">Customer</strong>
+            <small id="lock-user-sub">Account locked on this device</small>
+          </div>
+        </div>
+        <p class="muted-copy center-text" style="font-size:0.84rem;">
+          App is locked. Enter your password to resume your session, or sign out completely.
+        </p>
+        <form id="app-lock-form" class="form-stack" novalidate>
+          <div id="app-lock-error" class="form-error-banner hidden" role="alert"></div>
+          <div class="icon-input-box">
+            <span class="input-left-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+              </svg>
+            </span>
+            <input id="app-lock-password" type="password" required autocomplete="current-password" placeholder="Enter password to unlock" aria-label="Password to unlock" />
+            <button type="button" class="pw-eye-btn" data-toggle-pw="app-lock-password" aria-label="Toggle password visibility"></button>
+          </div>
+          <button id="app-lock-unlock-btn" type="submit" class="btn btn-primary btn-pill btn-full">Unlock BraveBank</button>
+          <button id="app-lock-logout-btn" type="button" class="btn btn-outline-blue btn-pill btn-full">Sign Out Completely</button>
+        </form>
       </div>
     </div>
 

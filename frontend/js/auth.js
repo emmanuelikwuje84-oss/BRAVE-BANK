@@ -1,4 +1,4 @@
-/** Welcome, Login, Forgot Password, and password visibility authentication controller. */
+/** Login, Account Access Preferences, Switch Account modal, Forgot Password, and password visibility controller. */
 
 import { apiRequest } from "./api.js";
 import { icon } from "./icons.js";
@@ -10,14 +10,102 @@ import {
 } from "./registration.js";
 import {
   appState,
+  escapeHtml,
+  formatPhoneLocal,
+  getAccessPreference,
+  getRememberedAccounts,
   isValidNigerianPhoneClient,
+  maskPhoneDisplay,
+  rememberAccount,
+  removeRememberedAccount,
   validatePasswordClient,
 } from "./state.js";
-import { showToast, withButtonLoading } from "./ui.js";
+import { closeModal, openModal, showToast, withButtonLoading } from "./ui.js";
 
 let isLoggingIn = false;
 let isRequestingReset = false;
 let isConfirmingReset = false;
+
+export function openSwitchAccountModal({ currentUser = null, onSelectAccount }) {
+  function drawModal() {
+    const accounts = getRememberedAccounts();
+    openModal(
+      "Switch Account",
+      `
+        <div class="form-stack">
+          <p class="muted-copy" style="font-size:0.84rem;">
+            Choose a remembered account on this device or sign in with another BraveBank account. Only display identifiers are saved; passwords are never stored.
+          </p>
+          ${
+            accounts.length
+              ? `<div class="tx-list" id="switch-acct-list">
+                  ${accounts
+                    .map((acct) => {
+                      const initials = `${acct.firstName?.[0] || "B"}${acct.surname?.[0] || "B"}`.toUpperCase();
+                      const fullName = `${acct.firstName} ${acct.surname}`.trim() || "BraveBank Customer";
+                      const isCurrent = currentUser && currentUser.phone_number === acct.phoneNumber;
+                      return `
+                        <div class="tx-row-item" style="cursor:default;">
+                          <button type="button" class="tx-left" data-switch-pick="${escapeHtml(acct.phoneNumber)}" style="background:none; border:none; padding:0; text-align:left; cursor:pointer; flex:1;">
+                            <span class="selected-acct-avatar">${escapeHtml(initials)}</span>
+                            <div class="tx-meta">
+                              <strong>${escapeHtml(fullName)} ${isCurrent ? '<span class="status-tag active" style="margin-left:4px;">Active</span>' : ""}</strong>
+                              <small>${escapeHtml(maskPhoneDisplay(acct.phoneNumber))}${acct.accountNumber ? ` &bull; ${escapeHtml(acct.accountNumber)}` : ""}</small>
+                            </div>
+                          </button>
+                          <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                            <button type="button" class="btn btn-outline-blue btn-sm" data-switch-pick="${escapeHtml(acct.phoneNumber)}">
+                              ${isCurrent ? "Re-auth" : "Select"}
+                            </button>
+                            <button type="button" class="btn btn-danger btn-sm" data-switch-remove="${escapeHtml(acct.phoneNumber)}" aria-label="Remove remembered account">
+                              Remove
+                            </button>
+                          </div>
+                        </div>`;
+                    })
+                    .join("")}
+                </div>`
+              : `<div class="empty-state" style="padding:18px 12px;">
+                  <strong>No remembered accounts yet</strong>
+                  <p class="muted-copy" style="margin-top:4px; font-size:0.82rem;">Accounts appear here after you sign in on this device.</p>
+                </div>`
+          }
+          <button id="switch-other-acct-btn" type="button" class="btn btn-primary btn-pill btn-full">
+            Use a Different Account
+          </button>
+        </div>
+      `
+    );
+
+    document.querySelectorAll("[data-switch-pick]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        const phone = el.dataset.switchPick;
+        const picked = getRememberedAccounts().find((a) => a.phoneNumber === phone) || {
+          phoneNumber: phone,
+        };
+        closeModal();
+        if (onSelectAccount) await onSelectAccount(picked);
+      });
+    });
+
+    document.querySelectorAll("[data-switch-remove]").forEach((el) => {
+      el.addEventListener("click", () => {
+        removeRememberedAccount(el.dataset.switchRemove);
+        drawModal();
+      });
+    });
+
+    const otherBtn = document.getElementById("switch-other-acct-btn");
+    if (otherBtn) {
+      otherBtn.addEventListener("click", async () => {
+        closeModal();
+        if (onSelectAccount) await onSelectAccount(null);
+      });
+    }
+  }
+
+  drawModal();
+}
 
 export function initAuthFlow({ enterAuthenticatedShell }) {
   const welcomeView = document.getElementById("welcome-view");
@@ -27,17 +115,74 @@ export function initAuthFlow({ enterAuthenticatedShell }) {
 
   const loginForm = document.getElementById("login-form");
   const loginFormError = document.getElementById("login-form-error");
+  const loginPhoneEl = document.getElementById("login-phone");
+  const loginPwEl = document.getElementById("login-password");
+  const selectedChip = document.getElementById("login-selected-account-chip");
+  const selectedInitials = document.getElementById("selected-acct-initials");
+  const selectedName = document.getElementById("selected-acct-name");
+  const selectedSub = document.getElementById("selected-acct-sub");
+  const rememberedCountEl = document.getElementById("remembered-acct-count");
 
   let regController = null;
 
-  function showAuthScreen(screen, syncRegStep = true) {
-    welcomeView.classList.toggle("hidden", screen !== "welcome");
-    loginView.classList.toggle("hidden", screen !== "login");
-    registerView.classList.toggle("hidden", screen !== "register");
-    resetView.classList.toggle("hidden", screen !== "reset");
+  function syncRememberedCountBadge() {
+    if (!rememberedCountEl) return;
+    const count = getRememberedAccounts().length;
+    rememberedCountEl.textContent = String(count);
+    rememberedCountEl.classList.toggle("hidden", count === 0);
+  }
 
-    if (screen === "register" && syncRegStep && regController) {
+  syncRememberedCountBadge();
+  window.addEventListener("bravebank:remembered-accounts-changed", syncRememberedCountBadge);
+
+  function selectAccountForLogin(account) {
+    setBannerError(loginFormError, "");
+    clearFormErrors(
+      [
+        ["login-phone", "err-login-phone"],
+        ["login-password", "err-login-password"],
+      ],
+      loginFormError
+    );
+    if (loginPwEl) loginPwEl.value = "";
+
+    if (account && account.phoneNumber) {
+      const localPhone = formatPhoneLocal(account.phoneNumber);
+      if (loginPhoneEl) loginPhoneEl.value = localPhone;
+      if (selectedChip) {
+        const initials = `${account.firstName?.[0] || "B"}${account.surname?.[0] || "B"}`.toUpperCase();
+        selectedInitials.textContent = initials;
+        selectedName.textContent =
+          `${account.firstName || ""} ${account.surname || ""}`.trim() || "Selected Account";
+        selectedSub.textContent = `${maskPhoneDisplay(account.phoneNumber)}${account.accountNumber ? ` • ${account.accountNumber}` : ""}`;
+        selectedChip.classList.remove("hidden");
+      }
+      window.setTimeout(() => loginPwEl && loginPwEl.focus(), 50);
+    } else {
+      if (loginPhoneEl) loginPhoneEl.value = "";
+      if (selectedChip) selectedChip.classList.add("hidden");
+      window.setTimeout(() => loginPhoneEl && loginPhoneEl.focus(), 50);
+    }
+  }
+
+  function showAuthScreen(screen, syncRegStep = true, { pushHistory = true } = {}) {
+    const resolved = ["welcome", "login", "register", "reset"].includes(screen)
+      ? screen
+      : "login";
+
+    if (welcomeView) welcomeView.classList.toggle("hidden", resolved !== "welcome");
+    if (loginView) loginView.classList.toggle("hidden", resolved !== "login");
+    if (registerView) registerView.classList.toggle("hidden", resolved !== "register");
+    if (resetView) resetView.classList.toggle("hidden", resolved !== "reset");
+
+    if (resolved === "login") {
+      syncRememberedCountBadge();
+    }
+    if (resolved === "register" && syncRegStep && regController) {
       regController.showCurrentStep();
+    }
+    if (pushHistory && window.location.hash !== `#${resolved}`) {
+      window.history.pushState({ bbAuth: false, screen: resolved }, "", `#${resolved}`);
     }
   }
 
@@ -64,21 +209,36 @@ export function initAuthFlow({ enterAuthenticatedShell }) {
       el.addEventListener("input", () => {
         setFieldError(inputId, errId, "");
         setBannerError(loginFormError, "");
+        if (inputId === "login-phone" && selectedChip && !selectedChip.classList.contains("hidden")) {
+          selectedChip.classList.add("hidden");
+        }
       });
     }
   });
 
-  // Welcome & Auth navigation
-  document.getElementById("welcome-login-btn").addEventListener("click", () => {
-    showAuthScreen("login");
-    document.getElementById("login-phone").focus();
-  });
-  document.getElementById("welcome-create-btn").addEventListener("click", () => {
-    appState.pendingRegistration = null;
-    showAuthScreen("register");
-    document.getElementById("reg-first-name").focus();
-  });
-  document.getElementById("login-back-btn").addEventListener("click", () => showAuthScreen("welcome"));
+  const clearSelectedBtn = document.getElementById("clear-selected-acct-btn");
+  if (clearSelectedBtn) {
+    clearSelectedBtn.addEventListener("click", () => selectAccountForLogin(null));
+  }
+
+  // Optional Welcome buttons (if ever visited)
+  const welcomeLoginBtn = document.getElementById("welcome-login-btn");
+  if (welcomeLoginBtn) {
+    welcomeLoginBtn.addEventListener("click", () => {
+      showAuthScreen("login");
+      loginPhoneEl && loginPhoneEl.focus();
+    });
+  }
+  const welcomeCreateBtn = document.getElementById("welcome-create-btn");
+  if (welcomeCreateBtn) {
+    welcomeCreateBtn.addEventListener("click", () => {
+      appState.pendingRegistration = null;
+      showAuthScreen("register");
+      document.getElementById("reg-first-name").focus();
+    });
+  }
+
+  // Auth navigation
   document.getElementById("switch-to-register-btn").addEventListener("click", () => {
     appState.pendingRegistration = null;
     showAuthScreen("register");
@@ -87,7 +247,19 @@ export function initAuthFlow({ enterAuthenticatedShell }) {
   document.getElementById("open-reset-btn").addEventListener("click", () => showAuthScreen("reset"));
   document.getElementById("back-to-login-btn").addEventListener("click", () => showAuthScreen("login"));
 
-  // Login submission
+  const switchAccountBtn = document.getElementById("open-switch-account-btn");
+  if (switchAccountBtn) {
+    switchAccountBtn.addEventListener("click", () => {
+      openSwitchAccountModal({
+        currentUser: null,
+        onSelectAccount: (picked) => {
+          selectAccountForLogin(picked);
+        },
+      });
+    });
+  }
+
+  // Login submission (uses preference activated in Settings)
   loginForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (isLoggingIn) return;
@@ -100,8 +272,8 @@ export function initAuthFlow({ enterAuthenticatedShell }) {
       loginFormError
     );
 
-    const phone = document.getElementById("login-phone").value.trim();
-    const password = document.getElementById("login-password").value;
+    const phone = loginPhoneEl.value.trim();
+    const password = loginPwEl.value;
     let valid = true;
 
     if (!isValidNigerianPhoneClient(phone)) {
@@ -118,20 +290,30 @@ export function initAuthFlow({ enterAuthenticatedShell }) {
     }
     if (!valid) return;
 
+    const keepSignedIn = getAccessPreference() === "keep_signed_in";
+
     isLoggingIn = true;
     const btn = document.getElementById("login-submit-btn");
     try {
-      await withButtonLoading(btn, "Logging in...", async () => {
+      await withButtonLoading(btn, "Signing in...", async () => {
         try {
           const data = await apiRequest("/api/auth/login", {
             method: "POST",
-            body: JSON.stringify({ phone_number: phone, password }),
+            body: JSON.stringify({
+              phone_number: phone,
+              password,
+              keep_signed_in: keepSignedIn,
+            }),
           });
           appState.accessToken = data.access_token || null;
           appState.csrfToken = data.csrf_token || null;
           appState.user = data.user;
+          appState.keepSignedIn = Boolean(data.keep_signed_in);
           appState.pendingRegistration = null;
-          await enterAuthenticatedShell();
+          rememberAccount(data.user);
+          if (loginPwEl) loginPwEl.value = "";
+          if (selectedChip) selectedChip.classList.add("hidden");
+          await enterAuthenticatedShell("dashboard");
         } catch (err) {
           setBannerError(loginFormError, err.message);
           showToast(err.message, "error");
@@ -238,5 +420,5 @@ export function initAuthFlow({ enterAuthenticatedShell }) {
     }
   });
 
-  return { showAuthScreen };
+  return { showAuthScreen, selectAccountForLogin };
 }

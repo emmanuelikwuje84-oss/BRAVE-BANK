@@ -2,11 +2,16 @@
 
 import { apiRequest } from "./api.js";
 import { icon } from "./icons.js";
-import { escapeHtml, formatNGN } from "./state.js";
+import {
+  escapeHtml,
+  formatNGN,
+  getCachedEntry,
+  invalidateCache,
+  setCachedEntry,
+} from "./state.js";
 import { showToast } from "./ui.js";
 
-export async function renderCards(root, navigate) {
-  const cards = await apiRequest("/api/cards");
+function drawCardsDom(root, navigate, cards, ctx) {
   let filter = "all";
 
   function draw() {
@@ -82,7 +87,10 @@ export async function renderCards(root, navigate) {
       </div>
     `;
 
-    document.getElementById("cards-back-btn").addEventListener("click", () => navigate("dashboard"));
+    document.getElementById("cards-back-btn").addEventListener("click", () => {
+      if (ctx.goBack) ctx.goBack("dashboard");
+      else navigate("dashboard");
+    });
 
     root.querySelectorAll("[data-cfilter]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -102,8 +110,9 @@ export async function renderCards(root, navigate) {
             spending_limit: document.getElementById("card-limit").value,
           }),
         });
+        invalidateCache("cards", "notifications");
         showToast("Simulated virtual card issued.", "success");
-        await renderCards(root, navigate);
+        await renderCards(root, navigate, { ...ctx, forceRefresh: true });
       } catch (err) {
         showToast(err.message, "error");
       }
@@ -114,11 +123,35 @@ export async function renderCards(root, navigate) {
         const res = await apiRequest(`/api/cards/${btn.dataset.toggleCard}/toggle-freeze`, {
           method: "POST",
         });
+        invalidateCache("cards", "notifications");
         showToast(`Card is now ${res.status}.`, "success");
-        await renderCards(root, navigate);
+        await renderCards(root, navigate, { ...ctx, forceRefresh: true });
       });
     });
   }
 
   draw();
+}
+
+export async function renderCards(root, navigate, ctx = {}) {
+  const cached = getCachedEntry("cards", 25000);
+  if (cached && !ctx.forceRefresh) {
+    drawCardsDom(root, navigate, cached.data, ctx);
+    if (!cached.isFresh) {
+      apiRequest("/api/cards", { signal: ctx.signal })
+        .then((fresh) => {
+          setCachedEntry("cards", fresh);
+          if (ctx.isActive && ctx.isActive() && JSON.stringify(fresh) !== JSON.stringify(cached.data)) {
+            drawCardsDom(root, navigate, fresh, ctx);
+          }
+        })
+        .catch(() => {});
+    }
+    return;
+  }
+
+  const cards = await apiRequest("/api/cards", { signal: ctx.signal });
+  if (ctx.isActive && !ctx.isActive()) return;
+  setCachedEntry("cards", cards);
+  drawCardsDom(root, navigate, cards, ctx);
 }

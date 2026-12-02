@@ -1,4 +1,4 @@
-/** Shared transaction list rendering + Transfer, Add Money, and Withdraw screens. */
+/** Shared transaction list rendering + Transfer, Add Money, and Withdraw screens with caching and invalidation. */
 
 import { apiRequest } from "./api.js";
 import { icon } from "./icons.js";
@@ -7,7 +7,11 @@ import {
   escapeHtml,
   formatDateTime,
   formatNGN,
+  getCachedEntry,
+  invalidateCache,
+  invalidateFinancialCaches,
   newIdempotencyKey,
+  setCachedEntry,
 } from "./state.js";
 import {
   closeModal,
@@ -45,7 +49,7 @@ export function renderTransactionCards(transactions) {
         <div class="tx-row-item" data-tx-id="${escapeHtml(tx.id)}">
           <div class="tx-left">
             <div class="tx-icon-circle ${tx.direction === "credit" ? "credit" : "debit"}">
-              ${tx.direction === "credit" ? icon("arrowUp", 18) : icon("arrowUp", 18)}
+              ${icon("arrowUp", 18)}
             </div>
             <div class="tx-meta">
               <strong>${escapeHtml(tx.narration)}</strong>
@@ -66,6 +70,16 @@ export function wireTransactionClicks(container) {
   container.querySelectorAll("[data-tx-id]").forEach((row) => {
     row.addEventListener("click", () => openTransactionDetail(row.dataset.txId));
   });
+}
+
+async function getAccountCached(ctx = {}) {
+  const cached = getCachedEntry("account", 25000);
+  if (cached && !ctx.forceRefresh) {
+    return cached.data;
+  }
+  const acct = await apiRequest("/api/accounts/me", { signal: ctx.signal });
+  setCachedEntry("account", acct);
+  return acct;
 }
 
 function openDepositModal(accountNumber, onSuccess) {
@@ -112,6 +126,7 @@ function openDepositModal(accountNumber, onSuccess) {
             idempotency_key: newIdempotencyKey("dep"),
           }),
         });
+        invalidateFinancialCaches();
         closeModal();
         openReceiptModal(tx);
         await onSuccess();
@@ -122,8 +137,10 @@ function openDepositModal(accountNumber, onSuccess) {
   });
 }
 
-export async function renderAddMoney(root, navigate) {
-  const acct = await apiRequest("/api/accounts/me");
+export async function renderAddMoney(root, navigate, ctx = {}) {
+  const acct = await getAccountCached(ctx);
+  if (ctx.isActive && !ctx.isActive()) return;
+
   root.innerHTML = `
     <section class="card mobile-screen-card form-stack">
       <div class="screen-sub-header">
@@ -172,12 +189,15 @@ export async function renderAddMoney(root, navigate) {
     </section>
   `;
 
-  document.getElementById("add-back-btn").addEventListener("click", () => navigate("dashboard"));
+  document.getElementById("add-back-btn").addEventListener("click", () => {
+    if (ctx.goBack) ctx.goBack("dashboard");
+    else navigate("dashboard");
+  });
   document.getElementById("opt-card-topup").addEventListener("click", () =>
-    openDepositModal(acct.account_number, () => navigate("dashboard"))
+    openDepositModal(acct.account_number, () => navigate("dashboard", { forceRefresh: true }))
   );
   document.getElementById("opt-direct-deposit").addEventListener("click", () =>
-    openDepositModal(acct.account_number, () => navigate("dashboard"))
+    openDepositModal(acct.account_number, () => navigate("dashboard", { forceRefresh: true }))
   );
   document.getElementById("opt-bank-copy").addEventListener("click", async () => {
     try {
@@ -189,8 +209,10 @@ export async function renderAddMoney(root, navigate) {
   });
 }
 
-export async function renderWithdraw(root, navigate) {
-  const acct = await apiRequest("/api/accounts/me");
+export async function renderWithdraw(root, navigate, ctx = {}) {
+  const acct = await getAccountCached(ctx);
+  if (ctx.isActive && !ctx.isActive()) return;
+
   root.innerHTML = `
     <section class="card mobile-screen-card form-stack">
       <div class="screen-sub-header">
@@ -243,7 +265,10 @@ export async function renderWithdraw(root, navigate) {
     </section>
   `;
 
-  document.getElementById("wd-back-btn").addEventListener("click", () => navigate("dashboard"));
+  document.getElementById("wd-back-btn").addEventListener("click", () => {
+    if (ctx.goBack) ctx.goBack("dashboard");
+    else navigate("dashboard");
+  });
   root.querySelectorAll("[data-wd-chip]").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.getElementById("wd-amount").value = btn.dataset.wdChip;
@@ -272,8 +297,9 @@ export async function renderWithdraw(root, navigate) {
             idempotency_key: newIdempotencyKey("wdr"),
           }),
         });
+        invalidateFinancialCaches();
         openReceiptModal(tx);
-        await renderWithdraw(root, navigate);
+        await renderWithdraw(root, navigate, { ...ctx, forceRefresh: true });
       } catch (err) {
         openTransactionFailureModal("Withdrawal Failed", err.message);
       }
@@ -284,14 +310,7 @@ export async function renderWithdraw(root, navigate) {
 const EXTERNAL_TRANSFER_UNAVAILABLE_MSG =
   "External bank transfers are currently unavailable. BraveBank cannot transfer real funds to other banks in this demo environment.";
 
-export async function renderTransfers(root, navigate) {
-  const [acct, banks, beneficiaries] = await Promise.all([
-    apiRequest("/api/accounts/me"),
-    apiRequest("/api/transfers/banks"),
-    apiRequest("/api/transfers/beneficiaries"),
-  ]);
-  appState.banks = banks;
-
+function drawTransfersDom(root, acct, banks, beneficiaries, navigate, ctx) {
   let resolvedRecipient = null;
 
   root.innerHTML = `
@@ -304,7 +323,7 @@ export async function renderTransfers(root, navigate) {
       <div class="hero-badge-center">
         <div class="blue-circle-badge">${icon("send", 24)}</div>
         <h3>Send Money</h3>
-        <p>Available Balance: <strong>${formatNGN(acct.available_balance)}</strong> &middot; Demo Simulated Funds</p>
+        <p>Available Balance: <strong id="tr-avail-balance">${formatNGN(acct.available_balance)}</strong> &middot; Demo Simulated Funds</p>
       </div>
 
       <form id="unified-transfer-form" class="form-stack">
@@ -362,7 +381,7 @@ export async function renderTransfers(root, navigate) {
       </form>
     </section>
 
-    <section class="card mobile-screen-card">
+    <section class="card mobile-screen-card" id="tr-beneficiaries-card">
       <div class="section-header">
         <h3>Saved Beneficiaries</h3>
         <span class="status-tag">${beneficiaries.length}</span>
@@ -428,7 +447,10 @@ export async function renderTransfers(root, navigate) {
     }
 
     try {
-      const data = await apiRequest(`/api/transfers/lookup-internal?query=${encodeURIComponent(query)}`);
+      const data = await apiRequest(
+        `/api/transfers/lookup-internal?query=${encodeURIComponent(query)}`,
+        { signal: ctx.signal }
+      );
       resolvedRecipient = {
         is_internal: true,
         account_number: data.account_number,
@@ -440,6 +462,7 @@ export async function renderTransfers(root, navigate) {
       resolvedBox.classList.remove("hidden");
       return resolvedRecipient;
     } catch (err) {
+      if (err && err.isAborted) return null;
       resolvedRecipient = null;
       resolvedBox.classList.add("hidden");
       if (!silent) showToast(err.message, "error");
@@ -467,7 +490,10 @@ export async function renderTransfers(root, navigate) {
     resolvedBox.classList.remove("hidden");
   }
 
-  document.getElementById("tr-back-btn").addEventListener("click", () => navigate("dashboard"));
+  document.getElementById("tr-back-btn").addEventListener("click", () => {
+    if (ctx.goBack) ctx.goBack("dashboard");
+    else navigate("dashboard");
+  });
   document.getElementById("tr-verify-btn").addEventListener("click", () => resolveRecipient(false));
 
   acctInput.addEventListener("input", () => {
@@ -540,8 +566,9 @@ export async function renderTransfers(root, navigate) {
   root.querySelectorAll("[data-del-ben]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       await apiRequest(`/api/transfers/beneficiaries/${btn.dataset.delBen}`, { method: "DELETE" });
+      invalidateCache("beneficiaries");
       showToast("Beneficiary removed.", "success");
-      await renderTransfers(root, navigate);
+      await renderTransfers(root, navigate, { ...ctx, forceRefresh: true });
     });
   });
 
@@ -593,13 +620,60 @@ export async function renderTransfers(root, navigate) {
             }).catch(() => {});
           }
 
+          invalidateFinancialCaches();
           closeModal();
           openReceiptModal(tx, [], { celebrateInternalTransfer: true });
-          await renderTransfers(root, navigate);
+          await renderTransfers(root, navigate, { ...ctx, forceRefresh: true });
         } catch (err) {
           openTransactionFailureModal("Transfer Failed", err.message);
         }
       },
     });
   });
+}
+
+export async function renderTransfers(root, navigate, ctx = {}) {
+  const cachedAcct = getCachedEntry("account", 25000);
+  const cachedBens = getCachedEntry("beneficiaries", 30000);
+  const hasBanks = Array.isArray(appState.banks) && appState.banks.length > 0;
+
+  // Render immediately if we have cached account + banks + beneficiaries (zero loading screen!)
+  if (!ctx.forceRefresh && cachedAcct && hasBanks && cachedBens) {
+    drawTransfersDom(root, cachedAcct.data, appState.banks, cachedBens.data, navigate, ctx);
+    if (!cachedAcct.isFresh || !cachedBens.isFresh) {
+      Promise.all([
+        apiRequest("/api/accounts/me", { signal: ctx.signal }),
+        apiRequest("/api/transfers/beneficiaries", { signal: ctx.signal }),
+      ])
+        .then(([freshAcct, freshBens]) => {
+          setCachedEntry("account", freshAcct);
+          setCachedEntry("beneficiaries", freshBens);
+          if (ctx.isActive && ctx.isActive()) {
+            const balEl = document.getElementById("tr-avail-balance");
+            if (balEl) balEl.textContent = formatNGN(freshAcct.available_balance);
+          }
+        })
+        .catch(() => {});
+    }
+    return;
+  }
+
+  const [acct, banks, beneficiaries] = await Promise.all([
+    !ctx.forceRefresh && cachedAcct
+      ? Promise.resolve(cachedAcct.data)
+      : apiRequest("/api/accounts/me", { signal: ctx.signal }),
+    hasBanks
+      ? Promise.resolve(appState.banks)
+      : apiRequest("/api/transfers/banks", { signal: ctx.signal }),
+    !ctx.forceRefresh && cachedBens
+      ? Promise.resolve(cachedBens.data)
+      : apiRequest("/api/transfers/beneficiaries", { signal: ctx.signal }),
+  ]);
+
+  if (ctx.isActive && !ctx.isActive()) return;
+  setCachedEntry("account", acct);
+  appState.banks = banks;
+  setCachedEntry("beneficiaries", beneficiaries);
+
+  drawTransfersDom(root, acct, banks, beneficiaries, navigate, ctx);
 }
